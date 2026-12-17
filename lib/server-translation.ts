@@ -11,7 +11,7 @@ import { hasLayoutContent } from "./translation-layout";
 import { alignSourceBlocks } from "./source-alignment";
 import type { SourcePageLayout } from "./source-alignment";
 import { getSourcePageLayout } from "./server-source-layout";
-import { getRenderedPage, getRenderedBoundaryPage } from "./server-page-renderer";
+import { getRenderedPage, getRenderedBoundaryPage, type VisionImageFormat } from "./server-page-renderer";
 import { analyzeSourcePage } from "./server-source-analysis";
 import { boundaryText, canCropBoundary, needsPreviousPageImage, restoreCompactBlocks, restoreTextTranslation,
   textTranslationSchema, type TextPage } from "./translation-source-plan";
@@ -214,7 +214,7 @@ export function validServerImageRequest(body: TranslationRequest) {
     ));
 }
 
-async function resolveTranslationImages(body: TranslationRequest, visionQuality: VisionQuality = "balanced"): Promise<TranslationImage[]> {
+async function resolveTranslationImages(body: TranslationRequest, visionQuality: VisionQuality = "balanced", imageFormat: VisionImageFormat = "webp"): Promise<TranslationImage[]> {
   if (validImages(body.images, body.page, body.totalPages)) return body.images;
   if (!validServerImageRequest(body)) throw new Error("Missing target language, page metadata, or page images.");
 
@@ -224,17 +224,17 @@ async function resolveTranslationImages(body: TranslationRequest, visionQuality:
   if (book.pageCount !== body.totalPages) throw new Error("Book page count does not match the translation request.");
 
   return Promise.all(body.contextPages!.map(async (page) => {
-    const rendered = await traceStep("images.page", () => getRenderedPage(book, page, "vision", visionQuality), { page });
+    const rendered = await traceStep("images.page", () => getRenderedPage(book, page, "vision", visionQuality, imageFormat), { page });
     traceAttributes({ [`image${page}CacheHit`]: rendered.cacheHit });
-    return { page, dataUrl: `data:image/jpeg;base64,${rendered.bytes.toString("base64")}` };
+    return { page, dataUrl: `data:${rendered.mimeType};base64,${rendered.bytes.toString("base64")}` };
   }));
 }
 
 type TranslationInput = { images: TranslationImage[]; context: string[]; layout: SourcePageLayout | null; textPage: TextPage | null };
 
-async function prepareTranslationInput(body: TranslationRequest, fullVision: boolean, visionQuality: VisionQuality = "balanced"): Promise<TranslationInput> {
+async function prepareTranslationInput(body: TranslationRequest, fullVision: boolean, visionQuality: VisionQuality = "balanced", imageFormat: VisionImageFormat = "webp"): Promise<TranslationInput> {
   if (fullVision || validImages(body.images, body.page, body.totalPages) || !validServerImageRequest(body)) {
-    return { images: await resolveTranslationImages(body, visionQuality), context: [], layout: null, textPage: null };
+    return { images: await resolveTranslationImages(body, visionQuality, imageFormat), context: [], layout: null, textPage: null };
   }
   const book = await findBook(getStorage().db, body.bookId!);
   if (!book || book.pageCount !== body.totalPages) throw new Error("Book page count does not match the translation request.");
@@ -257,14 +257,14 @@ async function prepareTranslationInput(body: TranslationRequest, fullVision: boo
       }
       if (analysis.layout && canCropBoundary(analysis.layout, side)) {
         try {
-          const rendered = await getRenderedBoundaryPage(book, page, side, analysis.layout, visionQuality);
-          return { page, region: side, dataUrl: `data:image/jpeg;base64,${rendered.bytes.toString("base64")}` };
+          const rendered = await getRenderedBoundaryPage(book, page, side, analysis.layout, visionQuality, imageFormat);
+          return { page, region: side, dataUrl: `data:${rendered.mimeType};base64,${rendered.bytes.toString("base64")}` };
         } catch { /* Unsupported crop rendering retains the complete context image. */ }
       }
     }
-    const rendered = await traceStep("images.page", () => getRenderedPage(book, page, "vision", visionQuality), { page });
+    const rendered = await traceStep("images.page", () => getRenderedPage(book, page, "vision", visionQuality, imageFormat), { page });
     traceAttributes({ [`image${page}CacheHit`]: rendered.cacheHit });
-    return { page, dataUrl: `data:image/jpeg;base64,${rendered.bytes.toString("base64")}` };
+    return { page, dataUrl: `data:${rendered.mimeType};base64,${rendered.bytes.toString("base64")}` };
   }))).filter((image): image is TranslationImage => Boolean(image));
   return { images, context, layout: current.layout, textPage };
 }
@@ -291,8 +291,15 @@ export class TranslationProviderError extends Error {
   }
 }
 
-export async function generateTranslation(body: TranslationRequest, onProgress?: (progress: TranslationProgress) => void, signal?: AbortSignal, fullVision = false): Promise<ReturnType<typeof normalizeTranslationResponse> & { usage?: TranslationUsage }> {
-  signal?.throwIfAborted();
+function isUnsupportedWebpError(error: unknown): error is TranslationProviderError {
+  if (!(error instanceof TranslationProviderError)) return false;
+  if (![400, 415, 422].includes(error.status)) return false;
+  return /webp|image[_\s-]?url|input_image|image format|unsupported image|invalid image|mime/i.test(error.message);
+}
+
+export async function generateTranslation(body: TranslationRequest, onProgress?: (progress: TranslationProgress) => void, signal?: AbortSignal, fullVision = false, imageFormat: VisionImageFormat = "webp"): Promise<ReturnType<typeof normalizeTranslationResponse> & { usage?: TranslationUsage }> {
+  const attempt = async (format: VisionImageFormat) => {
+    signal?.throwIfAborted();
     const statistics = createTranslationStatistics();
     onProgress?.({ phase: "preparing" });
     const config = await traceStep("settings.load", () => getAiProviderSettings());
@@ -301,8 +308,8 @@ export async function generateTranslation(body: TranslationRequest, onProgress?:
     }
     const endpoint = aiProviderEndpoint(config);
     const headers = { Authorization: `Bearer ${config.apiKey}`, "Content-Type": "application/json" };
-    traceAttributes({ model: config.model, reasoningEffort: config.reasoningEffort, visionQuality: config.visionQuality, protocol: config.provider });
-    const input = await traceStep("images.prepare", () => prepareTranslationInput(body, fullVision, config.visionQuality));
+    traceAttributes({ model: config.model, reasoningEffort: config.reasoningEffort, visionQuality: config.visionQuality, protocol: config.provider, imageFormat: format });
+    const input = await traceStep("images.prepare", () => prepareTranslationInput(body, fullVision, config.visionQuality, format));
     signal?.throwIfAborted();
     const { images, textPage } = input;
     const localRects = Boolean(input.layout?.words.length && (input.layout.method === "pdf" || (input.layout.confidence ?? 0) >= 95));
@@ -452,7 +459,7 @@ export async function generateTranslation(body: TranslationRequest, onProgress?:
       normalize("error");
       if (!textPage || fullVision) throw error;
       traceAttributes({ textValidationFailed: true });
-      const fallback = await generateTranslation(body, onProgress, signal, true);
+      const fallback = await generateTranslation(body, onProgress, signal, true, format);
       return { ...fallback, usage: addTranslationUsage(usage, fallback.usage) };
     }
     normalize();
@@ -475,4 +482,14 @@ export async function generateTranslation(body: TranslationRequest, onProgress?:
       }
     }
     return { ...translation, usage };
+  };
+  try {
+    return await attempt(imageFormat);
+  } catch (error) {
+    if (imageFormat === "webp" && !body.images && isUnsupportedWebpError(error)) {
+      traceAttributes({ webpFallback: true });
+      return attempt("jpeg");
+    }
+    throw error;
+  }
 }

@@ -1,15 +1,17 @@
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { chmod, mkdir, readFile, rename, rm, stat } from "node:fs/promises";
+import { chmod, mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
+import sharp from "sharp";
 import type { StoredBook } from "../db/books.ts";
 import { resolveBookPath, resolveRenderPath } from "../db/books.ts";
 import type { VisionQuality } from "./ai-provider-settings.ts";
 import { createConcurrencyLimiter } from "./concurrency-limiter.ts";
 
-export const PAGE_RENDER_VERSION = "v2";
+export const PAGE_RENDER_VERSION = "v3";
 
 export type PageRenderProfile = "display" | "thumbnail" | "vision";
+export type VisionImageFormat = "webp" | "jpeg";
 
 type BoundaryProfile = "contexttop" | "contextbottom";
 type RenderProfile = PageRenderProfile | BoundaryProfile
@@ -18,8 +20,8 @@ type RenderProfile = PageRenderProfile | BoundaryProfile
 type PageDimensions = { width: number; height: number };
 
 // Three full 2,200px context pages can exceed 8k image tokens and stall vision
-// gateways. Balanced (1,440px/q80) keeps page text legible while cutting pixel
-// and token counts by roughly 57%; compact and high remain selectable in Settings.
+// gateways. Balanced (1,440px) keeps page text legible while cutting pixel and
+// token counts by roughly 57%; lossless WebP avoids JPEG ringing around glyphs.
 const PROFILE_OPTIONS: Record<RenderProfile, { maxDimension: number; quality: number }> = {
   display: { maxDimension: 1600, quality: 82 },
   thumbnail: { maxDimension: 480, quality: 76 },
@@ -37,8 +39,27 @@ const PROFILE_OPTIONS: Record<RenderProfile, { maxDimension: number; quality: nu
   contextbottomhigh: { maxDimension: 2200, quality: 88 },
 };
 
+// Photo-heavy pages can grow large under lossless compression; cap them with
+// high-quality lossy WebP. Gateways rejecting WebP fall back to optimized JPEG.
+const LOSSLESS_WEBP_LIMIT_BYTES = 400 * 1024;
+const JPEG_FALLBACK_OPTIONS = "quality=85,optimize=y,progressive=y";
+
 function visionProfile(quality: VisionQuality): RenderProfile {
   return quality === "high" ? "visionhigh" : quality === "compact" ? "visioncompact" : "visionbalanced";
+}
+
+function isVisionRenderProfile(profile: RenderProfile) {
+  return profile !== "display" && profile !== "thumbnail";
+}
+
+function resolveRenderTarget(profile: RenderProfile, imageFormat: VisionImageFormat) {
+  if (!isVisionRenderProfile(profile)) {
+    return { cacheProfile: profile, extension: "jpg" as const, mimeType: "image/jpeg" as const };
+  }
+  if (imageFormat === "jpeg") {
+    return { cacheProfile: `${profile}jpeg`, extension: "jpg" as const, mimeType: "image/jpeg" as const };
+  }
+  return { cacheProfile: profile, extension: "webp" as const, mimeType: "image/webp" as const };
 }
 
 const RENDER_CONCURRENCY = 2;
@@ -51,6 +72,7 @@ export type RenderedPage = {
   bytes: Buffer;
   cacheHit: boolean;
   etag: string;
+  mimeType: "image/webp" | "image/jpeg";
 };
 
 export class PageRendererUnavailableError extends Error {
@@ -64,19 +86,21 @@ export function parsePageRenderProfile(value: string | null): PageRenderProfile 
   return value === "display" || value === "thumbnail" || value === "vision" ? value : null;
 }
 
-function pageEtag(book: StoredBook, page: number, profile: RenderProfile) {
-  return `"${book.fingerprint}-${PAGE_RENDER_VERSION}-${profile}-${page}"`;
+function pageEtag(book: StoredBook, page: number, cacheProfile: string) {
+  return `"${book.fingerprint}-${PAGE_RENDER_VERSION}-${cacheProfile}-${page}"`;
 }
 
-async function readCachedPage(book: StoredBook, page: number, profile: RenderProfile) {
-  const filePath = resolveRenderPath(book.fingerprint, PAGE_RENDER_VERSION, profile, page);
+async function readCachedPage(book: StoredBook, page: number, profile: RenderProfile, imageFormat: VisionImageFormat) {
+  const target = resolveRenderTarget(profile, imageFormat);
+  const filePath = resolveRenderPath(book.fingerprint, PAGE_RENDER_VERSION, target.cacheProfile, page, target.extension);
   try {
     const file = await stat(/* turbopackIgnore: true */ filePath);
     if (!file.isFile() || file.size === 0) return null;
     return {
       bytes: await readFile(/* turbopackIgnore: true */ filePath),
       cacheHit: true,
-      etag: pageEtag(book, page, profile),
+      etag: pageEtag(book, page, target.cacheProfile),
+      mimeType: target.mimeType,
     } satisfies RenderedPage;
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
@@ -84,17 +108,18 @@ async function readCachedPage(book: StoredBook, page: number, profile: RenderPro
   }
 }
 
-function runRenderer(inputPath: string, outputPrefix: string, page: number, profile: RenderProfile, dimensions?: PageDimensions) {
+function runRenderer(inputPath: string, outputPrefix: string, page: number, profile: RenderProfile, pngIntermediate: boolean, dimensions?: PageDimensions) {
   const options = PROFILE_OPTIONS[profile];
   const scale = dimensions ? options.maxDimension / Math.max(dimensions.width, dimensions.height) : 1;
   const halfHeight = dimensions ? Math.ceil(dimensions.height * scale / 2) : 0;
   const crop = dimensions && profile.startsWith("context")
     ? ["-x", "0", "-y", String(profile.startsWith("contextbottom") ? Math.floor(dimensions.height * scale / 2) : 0),
       "-W", String(Math.ceil(dimensions.width * scale)), "-H", String(halfHeight)] : [];
+  const formatArguments = pngIntermediate
+    ? ["-png"]
+    : ["-jpeg", "-jpegopt", isVisionRenderProfile(profile) ? JPEG_FALLBACK_OPTIONS : `quality=${options.quality}`];
   const arguments_ = [
-    "-jpeg",
-    "-jpegopt",
-    `quality=${options.quality}`,
+    ...formatArguments,
     "-f",
     String(page),
     "-l",
@@ -150,58 +175,76 @@ function runRenderer(inputPath: string, outputPrefix: string, page: number, prof
   });
 }
 
-async function renderAndCachePage(book: StoredBook, page: number, profile: RenderProfile, dimensions?: PageDimensions) {
-  const cached = await readCachedPage(book, page, profile);
+async function encodeWebp(pngPath: string) {
+  let bytes = await sharp(/* turbopackIgnore: true */ pngPath).webp({ lossless: true, effort: 4 }).toBuffer();
+  if (bytes.byteLength > LOSSLESS_WEBP_LIMIT_BYTES) {
+    bytes = await sharp(/* turbopackIgnore: true */ pngPath).webp({ quality: 85, smartSubsample: true }).toBuffer();
+  }
+  return bytes;
+}
+
+async function renderAndCachePage(book: StoredBook, page: number, profile: RenderProfile, imageFormat: VisionImageFormat, dimensions?: PageDimensions) {
+  const cached = await readCachedPage(book, page, profile, imageFormat);
   if (cached) return cached;
 
-  const outputPath = resolveRenderPath(book.fingerprint, PAGE_RENDER_VERSION, profile, page);
+  const target = resolveRenderTarget(profile, imageFormat);
+  const outputPath = resolveRenderPath(book.fingerprint, PAGE_RENDER_VERSION, target.cacheProfile, page, target.extension);
   const outputDirectory = path.dirname(/* turbopackIgnore: true */ outputPath);
   const temporaryPrefix = path.join(
     /* turbopackIgnore: true */ outputDirectory,
     `.page-${page}-${randomUUID()}`,
   );
-  const temporaryPath = `${temporaryPrefix}.jpg`;
+  const temporaryPath = `${temporaryPrefix}.${target.extension}`;
+  const intermediatePath = target.extension === "webp" ? `${temporaryPrefix}.png` : temporaryPath;
   await mkdir(outputDirectory, { recursive: true, mode: 0o700 });
   try {
-    await runRenderer(resolveBookPath(book.objectKey), temporaryPrefix, page, profile, dimensions);
-    const rendered = await stat(/* turbopackIgnore: true */ temporaryPath);
-    if (!rendered.isFile() || rendered.size === 0) {
+    await runRenderer(resolveBookPath(book.objectKey), temporaryPrefix, page, profile, target.extension === "webp", dimensions);
+    let bytes: Buffer;
+    if (target.extension === "webp") {
+      bytes = await encodeWebp(intermediatePath);
+      await writeFile(temporaryPath, bytes, { mode: 0o600 });
+    } else {
+      await chmod(temporaryPath, 0o600);
+      bytes = await readFile(/* turbopackIgnore: true */ temporaryPath);
+    }
+    if (bytes.byteLength === 0) {
       throw new Error("PDF page renderer produced an empty image.");
     }
-    await chmod(temporaryPath, 0o600);
     await rename(temporaryPath, outputPath);
     return {
-      bytes: await readFile(/* turbopackIgnore: true */ outputPath),
+      bytes,
       cacheHit: false,
-      etag: pageEtag(book, page, profile),
+      etag: pageEtag(book, page, target.cacheProfile),
+      mimeType: target.mimeType,
     } satisfies RenderedPage;
   } finally {
-    await rm(temporaryPath, { force: true });
+    await rm(intermediatePath, { force: true });
+    if (intermediatePath !== temporaryPath) await rm(temporaryPath, { force: true });
   }
 }
 
-async function getPage(book: StoredBook, page: number, profile: RenderProfile, dimensions?: PageDimensions) {
+async function getPage(book: StoredBook, page: number, profile: RenderProfile, imageFormat: VisionImageFormat = "webp", dimensions?: PageDimensions) {
   if (!Number.isSafeInteger(page) || page < 1 || page > book.pageCount) {
     throw new RangeError("Invalid PDF page number.");
   }
 
-  const key = `${book.fingerprint}:${PAGE_RENDER_VERSION}:${profile}:${page}`;
-  const cached = await readCachedPage(book, page, profile);
+  const key = `${book.fingerprint}:${PAGE_RENDER_VERSION}:${profile}:${imageFormat}:${page}`;
+  const cached = await readCachedPage(book, page, profile, imageFormat);
   if (cached) return cached;
 
   let job = renderJobs.get(key);
   if (!job) {
-    job = limiter.run(RENDER_CONCURRENCY, () => renderAndCachePage(book, page, profile, dimensions));
+    job = limiter.run(RENDER_CONCURRENCY, () => renderAndCachePage(book, page, profile, imageFormat, dimensions));
     renderJobs.set(key, job);
     void job.finally(() => renderJobs.delete(key)).catch(() => undefined);
   }
   return job;
 }
 
-export function getRenderedPage(book: StoredBook, page: number, profile: PageRenderProfile, visionQuality: VisionQuality = "balanced") {
-  return getPage(book, page, profile === "vision" ? visionProfile(visionQuality) : profile);
+export function getRenderedPage(book: StoredBook, page: number, profile: PageRenderProfile, visionQuality: VisionQuality = "balanced", imageFormat: VisionImageFormat = "webp") {
+  return getPage(book, page, profile === "vision" ? visionProfile(visionQuality) : profile, imageFormat);
 }
 
-export function getRenderedBoundaryPage(book: StoredBook, page: number, side: "top" | "bottom", dimensions: PageDimensions, visionQuality: VisionQuality = "balanced") {
-  return getPage(book, page, `context${side}${visionQuality}`, dimensions);
+export function getRenderedBoundaryPage(book: StoredBook, page: number, side: "top" | "bottom", dimensions: PageDimensions, visionQuality: VisionQuality = "balanced", imageFormat: VisionImageFormat = "webp") {
+  return getPage(book, page, `context${side}${visionQuality}`, imageFormat, dimensions);
 }

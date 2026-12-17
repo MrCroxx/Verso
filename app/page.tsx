@@ -2064,7 +2064,7 @@ export default function Home() {
       const canvas = document.createElement("canvas");
       // Mirror the server vision profile so fallback requests stay within the same image budget.
       await renderPdfPageToCanvas(pageNumber, canvas, 1440);
-      const image = canvas.toDataURL("image/jpeg", 0.8);
+      const image = canvas.toDataURL("image/webp", 0.85);
       imageCache.current.set(pageNumber, image);
       while (imageCache.current.size > 12) {
         const oldest = imageCache.current.keys().next().value as number | undefined;

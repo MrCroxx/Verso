@@ -263,6 +263,7 @@ export function resolveRenderPath(
   version: string,
   profile: string,
   page: number,
+  extension: "jpg" | "webp" = "jpg",
 ) {
   if (!/^(?:[a-f0-9]{64}|fnv1a-[a-f0-9]{16})$/.test(fingerprint)) {
     throw new Error("Invalid render fingerprint.");
@@ -270,6 +271,7 @@ export function resolveRenderPath(
   if (!/^v\d+$/.test(version) || !/^[a-z]+$/.test(profile)) {
     throw new Error("Invalid render profile.");
   }
+  if (extension !== "jpg" && extension !== "webp") throw new Error("Invalid render extension.");
   if (!Number.isSafeInteger(page) || page < 1) throw new Error("Invalid render page.");
-  return `${rendersDirectory}/${fingerprint}/${version}/${profile}/${String(page).padStart(6, "0")}.jpg`;
+  return `${rendersDirectory}/${fingerprint}/${version}/${profile}/${String(page).padStart(6, "0")}.${extension}`;
 }

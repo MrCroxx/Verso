@@ -316,29 +316,43 @@ passed. The running Docker deployment was not replaced by this development run.
 
 ## Vision image payload budget (December 17, 2026)
 
-Vision and boundary-crop rendering now uses 1,440px longest edge at JPEG quality
-80 instead of 2,200px at quality 88, and the browser fallback uses the same
-1,440px / 0.80 canvas encoding. Complex pages (CJK, formulas, tables, or
-uncertain boundaries) can send up to three full context images; at 2,200px those
-requests reached ~8,900 image tokens and repeatedly stalled or timed out on the
-upstream gateway, whereas requests below 5,000 image tokens succeeded reliably.
-Reducing pixel count by ~57% brings a three-image request to roughly ~3,800 image
-tokens and cuts JPEG bytes by more than half while keeping body and table text
-legible. Rendered image cache paths and ETags move from `v1` to `v2`; previously
-cached translations are unaffected. A **Vision image quality** selector in the
-AI provider settings persists `vision_quality` (`compact` 1,280px/q78,
-`balanced` 1,440px/q80 default, or `high` 2,200px/q88). Each tier uses its own
-render profile directory so switching tiers never reuses a stale-resolution
-cache; `vision` ETags and request traces record the active profile and tier.
+Vision and boundary-crop rendering now uses 1,440px longest edge instead of
+2,200px, and the browser fallback uses the same 1,440px canvas width. Complex
+pages (CJK, formulas, tables, or uncertain boundaries) can send up to three full
+context images; at 2,200px those requests reached ~8,900 image tokens and
+repeatedly stalled or timed out on the upstream gateway, whereas requests below
+5,000 image tokens succeeded reliably. Reducing pixel count by ~57% brings a
+three-image request to roughly ~3,800 image tokens while keeping body and table
+text legible.
+
+Vision images are rendered to lossless PNG via `pdftocairo` and re-encoded to
+WebP with `sharp` (listed as a direct dependency and externalized in Next.js
+standalone output). Lossless WebP eliminates JPEG ringing around glyphs and is
+smaller than JPEG q80 on both digital pages (~79 KB vs 227 KB at 1,440px) and
+scanned pages (~238 KB vs 268 KB at 1,280px); photo-heavy pages whose lossless
+WebP exceeds 400 KB are re-encoded as lossy WebP quality 85. If a gateway
+rejects WebP with an image-format 4xx error, translation automatically retries
+once with optimized JPEG (`quality=85,optimize=y,progressive=y`). Display and
+thumbnail reader images remain JPEG. Rendered image cache paths move from `v1`
+to `v3` (`.webp`, with `.jpg` stored under a `jpeg` profile suffix for
+fallback); previously cached translations are unaffected. A **Vision image
+quality** selector in the AI provider settings persists `vision_quality`
+(`compact` 1,280px, `balanced` 1,440px default, or `high` 2,200px). Each tier
+uses its own render profile directory so switching tiers never reuses a
+stale-resolution cache; `vision` ETags and request traces record the active
+profile and tier.
 
 A live A/B check against DeepSeek (`group/dp`, medium reasoning) on four pages
-(TOC scan, 25x5 numeric table, display fractions, dense prose) showed 1440px/q80
-reduced JPEG bytes by 45–57% with no meaningful OCR loss: table CER was 0.48%
-(all 25 rows preserved), prose CER was 0%, and the fraction page produced valid
+(TOC scan, 25x5 numeric table, display fractions, dense prose) showed 1440px
+reduced bytes by 45–57% with no meaningful OCR loss: table CER was 0.48% (all 25
+rows preserved), prose CER was 0%, and the fraction page produced valid
 structural LaTeX (`\frac{4 + 5}{2}`). All four balanced requests completed,
 whereas three of the four 2200px requests failed to return response headers
-within 300 seconds on the same gateway. Output generation remained the dominant
-latency (22k–31k output tokens including reasoning per page).
+within 300 seconds on the same gateway. A follow-up three-page WebP test on the
+same gateway (`group/dp`, compact 1,280px) succeeded without triggering JPEG
+fallback (4,569 input tokens across three pages, HTTP 200 in 221s). Output
+generation remained the dominant latency (22k–31k output tokens including
+reasoning per page).
 
 ## Source presentation corrections
 
