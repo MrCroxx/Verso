@@ -2062,8 +2062,9 @@ export default function Home() {
 
     const job: Promise<string> = (async () => {
       const canvas = document.createElement("canvas");
-      await renderPdfPageToCanvas(pageNumber, canvas, 1800);
-      const image = canvas.toDataURL("image/jpeg", 0.82);
+      // Mirror the server vision profile so fallback requests stay within the same image budget.
+      await renderPdfPageToCanvas(pageNumber, canvas, 1440);
+      const image = canvas.toDataURL("image/jpeg", 0.8);
       imageCache.current.set(pageNumber, image);
       while (imageCache.current.size > 12) {
         const oldest = imageCache.current.keys().next().value as number | undefined;

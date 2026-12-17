@@ -6,7 +6,7 @@ import { createTranslationStatistics, type TranslationProgress } from "./transla
 import { traceStep, traceAttributes, startSpan, currentTrace } from "./server-translation-trace";
 import { getAiProviderSettings } from "../db/ai-provider-settings";
 import { findBook, getStorage } from "../db/books";
-import { aiProviderEndpoint, type AiProviderSettings } from "./ai-provider-settings";
+import { aiProviderEndpoint, type AiProviderSettings, type VisionQuality } from "./ai-provider-settings";
 import { hasLayoutContent } from "./translation-layout";
 import { alignSourceBlocks } from "./source-alignment";
 import type { SourcePageLayout } from "./source-alignment";
@@ -214,7 +214,7 @@ export function validServerImageRequest(body: TranslationRequest) {
     ));
 }
 
-async function resolveTranslationImages(body: TranslationRequest): Promise<TranslationImage[]> {
+async function resolveTranslationImages(body: TranslationRequest, visionQuality: VisionQuality = "balanced"): Promise<TranslationImage[]> {
   if (validImages(body.images, body.page, body.totalPages)) return body.images;
   if (!validServerImageRequest(body)) throw new Error("Missing target language, page metadata, or page images.");
 
@@ -224,7 +224,7 @@ async function resolveTranslationImages(body: TranslationRequest): Promise<Trans
   if (book.pageCount !== body.totalPages) throw new Error("Book page count does not match the translation request.");
 
   return Promise.all(body.contextPages!.map(async (page) => {
-    const rendered = await traceStep("images.page", () => getRenderedPage(book, page, "vision"), { page });
+    const rendered = await traceStep("images.page", () => getRenderedPage(book, page, "vision", visionQuality), { page });
     traceAttributes({ [`image${page}CacheHit`]: rendered.cacheHit });
     return { page, dataUrl: `data:image/jpeg;base64,${rendered.bytes.toString("base64")}` };
   }));
@@ -232,9 +232,9 @@ async function resolveTranslationImages(body: TranslationRequest): Promise<Trans
 
 type TranslationInput = { images: TranslationImage[]; context: string[]; layout: SourcePageLayout | null; textPage: TextPage | null };
 
-async function prepareTranslationInput(body: TranslationRequest, fullVision: boolean): Promise<TranslationInput> {
+async function prepareTranslationInput(body: TranslationRequest, fullVision: boolean, visionQuality: VisionQuality = "balanced"): Promise<TranslationInput> {
   if (fullVision || validImages(body.images, body.page, body.totalPages) || !validServerImageRequest(body)) {
-    return { images: await resolveTranslationImages(body), context: [], layout: null, textPage: null };
+    return { images: await resolveTranslationImages(body, visionQuality), context: [], layout: null, textPage: null };
   }
   const book = await findBook(getStorage().db, body.bookId!);
   if (!book || book.pageCount !== body.totalPages) throw new Error("Book page count does not match the translation request.");
@@ -257,12 +257,12 @@ async function prepareTranslationInput(body: TranslationRequest, fullVision: boo
       }
       if (analysis.layout && canCropBoundary(analysis.layout, side)) {
         try {
-          const rendered = await getRenderedBoundaryPage(book, page, side, analysis.layout);
+          const rendered = await getRenderedBoundaryPage(book, page, side, analysis.layout, visionQuality);
           return { page, region: side, dataUrl: `data:image/jpeg;base64,${rendered.bytes.toString("base64")}` };
         } catch { /* Unsupported crop rendering retains the complete context image. */ }
       }
     }
-    const rendered = await traceStep("images.page", () => getRenderedPage(book, page, "vision"), { page });
+    const rendered = await traceStep("images.page", () => getRenderedPage(book, page, "vision", visionQuality), { page });
     traceAttributes({ [`image${page}CacheHit`]: rendered.cacheHit });
     return { page, dataUrl: `data:image/jpeg;base64,${rendered.bytes.toString("base64")}` };
   }))).filter((image): image is TranslationImage => Boolean(image));
@@ -301,8 +301,8 @@ export async function generateTranslation(body: TranslationRequest, onProgress?:
     }
     const endpoint = aiProviderEndpoint(config);
     const headers = { Authorization: `Bearer ${config.apiKey}`, "Content-Type": "application/json" };
-    traceAttributes({ model: config.model, reasoningEffort: config.reasoningEffort, protocol: config.provider });
-    const input = await traceStep("images.prepare", () => prepareTranslationInput(body, fullVision));
+    traceAttributes({ model: config.model, reasoningEffort: config.reasoningEffort, visionQuality: config.visionQuality, protocol: config.provider });
+    const input = await traceStep("images.prepare", () => prepareTranslationInput(body, fullVision, config.visionQuality));
     signal?.throwIfAborted();
     const { images, textPage } = input;
     const localRects = Boolean(input.layout?.words.length && (input.layout.method === "pdf" || (input.layout.confidence ?? 0) >= 95));

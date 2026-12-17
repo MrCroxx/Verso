@@ -4,22 +4,42 @@ import { chmod, mkdir, readFile, rename, rm, stat } from "node:fs/promises";
 import path from "node:path";
 import type { StoredBook } from "../db/books.ts";
 import { resolveBookPath, resolveRenderPath } from "../db/books.ts";
+import type { VisionQuality } from "./ai-provider-settings.ts";
 import { createConcurrencyLimiter } from "./concurrency-limiter.ts";
 
-export const PAGE_RENDER_VERSION = "v1";
+export const PAGE_RENDER_VERSION = "v2";
 
 export type PageRenderProfile = "display" | "thumbnail" | "vision";
 
-type RenderProfile = PageRenderProfile | "contexttop" | "contextbottom";
+type BoundaryProfile = "contexttop" | "contextbottom";
+type RenderProfile = PageRenderProfile | BoundaryProfile
+  | "visioncompact" | "visionbalanced" | "visionhigh"
+  | `${BoundaryProfile}${VisionQuality}`;
 type PageDimensions = { width: number; height: number };
 
+// Three full 2,200px context pages can exceed 8k image tokens and stall vision
+// gateways. Balanced (1,440px/q80) keeps page text legible while cutting pixel
+// and token counts by roughly 57%; compact and high remain selectable in Settings.
 const PROFILE_OPTIONS: Record<RenderProfile, { maxDimension: number; quality: number }> = {
   display: { maxDimension: 1600, quality: 82 },
   thumbnail: { maxDimension: 480, quality: 76 },
-  vision: { maxDimension: 2200, quality: 88 },
-  "contexttop": { maxDimension: 2200, quality: 88 },
-  "contextbottom": { maxDimension: 2200, quality: 88 },
+  vision: { maxDimension: 1440, quality: 80 },
+  visioncompact: { maxDimension: 1280, quality: 78 },
+  visionbalanced: { maxDimension: 1440, quality: 80 },
+  visionhigh: { maxDimension: 2200, quality: 88 },
+  contexttop: { maxDimension: 1440, quality: 80 },
+  contextbottom: { maxDimension: 1440, quality: 80 },
+  contexttopcompact: { maxDimension: 1280, quality: 78 },
+  contexttopbalanced: { maxDimension: 1440, quality: 80 },
+  contexttophigh: { maxDimension: 2200, quality: 88 },
+  contextbottomcompact: { maxDimension: 1280, quality: 78 },
+  contextbottombalanced: { maxDimension: 1440, quality: 80 },
+  contextbottomhigh: { maxDimension: 2200, quality: 88 },
 };
+
+function visionProfile(quality: VisionQuality): RenderProfile {
+  return quality === "high" ? "visionhigh" : quality === "compact" ? "visioncompact" : "visionbalanced";
+}
 
 const RENDER_CONCURRENCY = 2;
 const RENDER_TIMEOUT_MS = 45_000;
@@ -69,7 +89,7 @@ function runRenderer(inputPath: string, outputPrefix: string, page: number, prof
   const scale = dimensions ? options.maxDimension / Math.max(dimensions.width, dimensions.height) : 1;
   const halfHeight = dimensions ? Math.ceil(dimensions.height * scale / 2) : 0;
   const crop = dimensions && profile.startsWith("context")
-    ? ["-x", "0", "-y", String(profile === "contextbottom" ? Math.floor(dimensions.height * scale / 2) : 0),
+    ? ["-x", "0", "-y", String(profile.startsWith("contextbottom") ? Math.floor(dimensions.height * scale / 2) : 0),
       "-W", String(Math.ceil(dimensions.width * scale)), "-H", String(halfHeight)] : [];
   const arguments_ = [
     "-jpeg",
@@ -178,10 +198,10 @@ async function getPage(book: StoredBook, page: number, profile: RenderProfile, d
   return job;
 }
 
-export function getRenderedPage(book: StoredBook, page: number, profile: PageRenderProfile) {
-  return getPage(book, page, profile);
+export function getRenderedPage(book: StoredBook, page: number, profile: PageRenderProfile, visionQuality: VisionQuality = "balanced") {
+  return getPage(book, page, profile === "vision" ? visionProfile(visionQuality) : profile);
 }
 
-export function getRenderedBoundaryPage(book: StoredBook, page: number, side: "top" | "bottom", dimensions: PageDimensions) {
-  return getPage(book, page, `context${side}`, dimensions);
+export function getRenderedBoundaryPage(book: StoredBook, page: number, side: "top" | "bottom", dimensions: PageDimensions, visionQuality: VisionQuality = "balanced") {
+  return getPage(book, page, `context${side}${visionQuality}`, dimensions);
 }

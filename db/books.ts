@@ -161,6 +161,7 @@ export async function ensureStorageSchema(db: LocalDatabase = getStorage().db) {
         api_key TEXT NOT NULL,
         model TEXT NOT NULL,
         reasoning_effort TEXT NOT NULL CHECK (reasoning_effort IN ('none', 'low', 'medium', 'high', 'xhigh', 'max')),
+        vision_quality TEXT NOT NULL DEFAULT 'balanced' CHECK (vision_quality IN ('compact', 'balanced', 'high')),
         updated_at INTEGER NOT NULL
       )`,
     ];
@@ -168,6 +169,9 @@ export async function ensureStorageSchema(db: LocalDatabase = getStorage().db) {
     const providerColumns = await db.prepare("PRAGMA table_info(ai_provider_settings)").all<{ name: string }>();
     if (!providerColumns.results.some((column) => column.name === "pricing")) {
       await db.prepare("ALTER TABLE ai_provider_settings ADD COLUMN pricing TEXT").run();
+    }
+    if (!providerColumns.results.some((column) => column.name === "vision_quality")) {
+      await db.prepare("ALTER TABLE ai_provider_settings ADD COLUMN vision_quality TEXT NOT NULL DEFAULT 'balanced' CHECK (vision_quality IN ('compact', 'balanced', 'high'))").run();
     }
     // Upgrade existing local databases without resetting queued work.
     const columns = await db.prepare("PRAGMA table_info(translation_queue)").all<{ name: string }>();

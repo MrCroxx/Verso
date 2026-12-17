@@ -341,6 +341,7 @@ test("ignores provider environment variables and reports SQLite settings without
     endpoint: "https://api.openai.com/v1/responses",
     model: "gpt-5.6-luna",
     reasoningEffort: "medium",
+    visionQuality: "balanced",
     updatedAt: 0,
     configured: false,
     apiKeyConfigured: false,
@@ -397,7 +398,15 @@ test("stores AI provider settings in SQLite without returning the API key", asyn
   assert.equal(saved.configured, true);
   assert.equal(saved.apiKeyConfigured, true);
   assert.equal(saved.apiKeyHint, "••••1234");
+  assert.equal(saved.visionQuality, "balanced");
   assert.equal("apiKey" in saved, false);
+
+  const invalidQuality = await fetch(`${baseUrl}/api/settings/ai-provider`, {
+    method: "PUT",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ provider: "compatible", endpoint: "http://127.0.0.1:9/v1", model: "test-model", reasoningEffort: "low", visionQuality: "ultra" }),
+  });
+  assert.equal(invalidQuality.status, 400);
 
   const updateResponse = await fetch(`${baseUrl}/api/settings/ai-provider`, {
     method: "PUT",
@@ -407,6 +416,7 @@ test("stores AI provider settings in SQLite without returning the API key", asyn
       endpoint: "http://127.0.0.1:9/v1",
       model: "test-model-v2",
       reasoningEffort: "medium",
+      visionQuality: "high",
     }),
   });
   assert.equal(updateResponse.status, 200);
@@ -416,6 +426,7 @@ test("stores AI provider settings in SQLite without returning the API key", asyn
   assert.doesNotMatch(readText, new RegExp(apiKey));
   const settings = JSON.parse(readText);
   assert.equal(settings.model, "test-model-v2");
+  assert.equal(settings.visionQuality, "high");
   assert.equal(settings.apiKeyHint, "••••1234");
   assert.equal("apiKey" in settings, false);
 
@@ -907,6 +918,7 @@ test("stores a multipart PDF locally and serves bounded byte ranges", async () =
 
   const rendererInvocations = (await readFile(rendererLogPath, "utf8")).trim().split("\n");
   assert.equal(rendererInvocations.length, 3);
+  assert.match(rendererInvocations.at(-1), /-jpegopt quality=80 .* -scale-to 1440 /);
 });
 
 test("preserves list markers and trailing page references from compatible providers", () => {
@@ -2768,7 +2780,7 @@ test("optimizes provider contracts and context in both protocols, preserving loc
       for (const page of [1, 2, 3]) await cacheAnalysis(book, page, source, true);
       await fetch(`${baseUrl}/api/settings/ai-provider`, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({
         provider: format, endpoint: `http://127.0.0.1:${provider.address().port}/${format === "openai" ? "responses" : "v1"}`,
-        model: "optimization-fixture", apiKey: "fixture", reasoningEffort: "high",
+        model: "optimization-fixture", apiKey: "fixture", reasoningEffort: "high", visionQuality: "balanced",
         pricing: { currency: "CNY", inputPerMillion: 2, outputPerMillion: 8 },
       }) });
       invalidText = false;
@@ -2847,7 +2859,7 @@ test("optimizes provider contracts and context in both protocols, preserving loc
       assert.ok(records.at(-1).content.some((p) => p.text?.includes("bottom half only")));
       assert.ok(records.at(-1).content.some((p) => p.text?.includes("top half only")));
       const log = await readFile(rendererLogPath, "utf8");
-      assert.match(log, /-y 1100 -W 1650 -H 1100/);
+      assert.match(log, /-y 720 -W 1080 -H 720/);
       top.confidence = 50; await cacheAnalysis(book, 3, top, false);
       assert.equal((await translate()).trace.attributes.contextCropPages, 1);
     }

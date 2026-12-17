@@ -2,6 +2,7 @@ import { normalizeTranslationPricing, type TranslationPricing } from "./translat
 
 export type AiProvider = "openai" | "compatible";
 export type ReasoningEffort = "none" | "low" | "medium" | "high" | "xhigh" | "max";
+export type VisionQuality = "compact" | "balanced" | "high";
 
 export type AiProviderSettings = {
   provider: AiProvider;
@@ -9,6 +10,7 @@ export type AiProviderSettings = {
   apiKey: string;
   model: string;
   reasoningEffort: ReasoningEffort;
+  visionQuality: VisionQuality;
   updatedAt: number;
   pricing?: TranslationPricing;
 };
@@ -27,6 +29,7 @@ export type AiProviderSettingsUpdate = {
   clearApiKey?: boolean;
   model: string;
   reasoningEffort: ReasoningEffort;
+  visionQuality?: VisionQuality;
 };
 
 export const DEFAULT_AI_PROVIDER_SETTINGS = {
@@ -34,9 +37,11 @@ export const DEFAULT_AI_PROVIDER_SETTINGS = {
   endpoint: "https://api.openai.com/v1/responses",
   model: "gpt-5.6-luna",
   reasoningEffort: "medium",
+  visionQuality: "balanced",
 } satisfies Omit<AiProviderSettings, "apiKey" | "updatedAt">;
 
 export const REASONING_EFFORTS = new Set<ReasoningEffort>(["none", "low", "medium", "high", "xhigh", "max"]);
+export const VISION_QUALITIES = new Set<VisionQuality>(["compact", "balanced", "high"]);
 
 export function publicAiProviderSettings(settings: AiProviderSettings | null): PublicAiProviderSettings {
   const apiKey = settings?.apiKey || "";
@@ -45,6 +50,7 @@ export function publicAiProviderSettings(settings: AiProviderSettings | null): P
     endpoint: settings?.endpoint || DEFAULT_AI_PROVIDER_SETTINGS.endpoint,
     model: settings?.model || DEFAULT_AI_PROVIDER_SETTINGS.model,
     reasoningEffort: settings?.reasoningEffort || DEFAULT_AI_PROVIDER_SETTINGS.reasoningEffort,
+    visionQuality: settings?.visionQuality || DEFAULT_AI_PROVIDER_SETTINGS.visionQuality,
     updatedAt: settings?.updatedAt || 0,
     configured: Boolean(settings?.endpoint && settings.model && apiKey),
     apiKeyConfigured: Boolean(apiKey),
@@ -62,12 +68,14 @@ export function normalizeAiProviderSettingsUpdate(
   const provider = input.provider;
   const model = typeof input.model === "string" ? input.model.trim() : "";
   const reasoningEffort = input.reasoningEffort;
+  const visionQuality = input.visionQuality ?? existing?.visionQuality ?? DEFAULT_AI_PROVIDER_SETTINGS.visionQuality;
   const suppliedApiKey = typeof input.apiKey === "string" ? input.apiKey.trim() : "";
   const apiKey = input.clearApiKey ? "" : suppliedApiKey || existing?.apiKey || "";
   let endpoint = typeof input.endpoint === "string" ? input.endpoint.trim().replace(/\/$/, "") : "";
 
   if (provider !== "openai" && provider !== "compatible") return null;
   if (!REASONING_EFFORTS.has(reasoningEffort as ReasoningEffort)) return null;
+  if (!VISION_QUALITIES.has(visionQuality)) return null;
   if (!model || model.length > 200 || apiKey.length > 8192) return null;
   if (provider === "openai" && !endpoint) endpoint = DEFAULT_AI_PROVIDER_SETTINGS.endpoint;
   if (!endpoint || endpoint.length > 2048) return null;
@@ -89,6 +97,7 @@ export function normalizeAiProviderSettingsUpdate(
     apiKey,
     model,
     reasoningEffort: reasoningEffort as ReasoningEffort,
+    visionQuality,
     updatedAt: Date.now(),
     ...(pricing && { pricing }),
   };
