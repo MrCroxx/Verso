@@ -4,7 +4,7 @@ import Link from "next/link";
 import { useState } from "react";
 import { ArrowLeft } from "lucide-react";
 import clsx from "clsx";
-import { DEFAULT_AI_PROVIDER_SETTINGS, type AiProviderSettingsUpdate, type ReasoningEffort, type VisionQuality } from "../../lib/ai-provider-settings";
+import { DEFAULT_AI_PROVIDER_SETTINGS, type AiProviderSettingsUpdate, type ReasoningEffort, type VisionImageFormat, type VisionQuality } from "../../lib/ai-provider-settings";
 import { PRICING_CURRENCIES, type TranslationPricing } from "../../lib/translation-pricing";
 import type { AppSettings, TranslationService } from "../../lib/app-settings";
 import { UI_MESSAGES, targetLanguageLabel, type UiMessages } from "../../lib/ui-messages";
@@ -145,6 +145,7 @@ function ProviderForm({ translationService, messages }: {
     model: translationService.model,
     reasoningEffort: translationService.reasoningEffort,
     visionQuality: translationService.visionQuality,
+    visionImageFormat: translationService.visionImageFormat,
     pricing: translationService.pricing,
   };
   const { provider, endpoint, apiKey, model, reasoningEffort } = values;
@@ -263,6 +264,16 @@ function ProviderForm({ translationService, messages }: {
           <option value="high">{messages.visionQualityHigh}</option>
         </select>
         <p className="field-help">{messages.visionQualityHelp}</p>
+        <label className="field-label" htmlFor="vision-image-format">{messages.visionImageFormat}</label>
+        <select
+          id="vision-image-format"
+          value={values.visionImageFormat ?? "jpeg"}
+          onChange={(event) => update({ visionImageFormat: event.target.value as VisionImageFormat })}
+        >
+          <option value="jpeg">{messages.visionImageFormatJpeg}</option>
+          <option value="webp">{messages.visionImageFormatWebp}</option>
+        </select>
+        <p className="field-help">{messages.visionImageFormatHelp}</p>
         <label className="field-label" htmlFor="pricing-currency">{messages.pricingLabel}</label>
         <p className="field-help">{messages.pricingHelp}</p>
         <select id="pricing-currency" value={values.pricing?.currency ?? "USD"}

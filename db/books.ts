@@ -162,6 +162,7 @@ export async function ensureStorageSchema(db: LocalDatabase = getStorage().db) {
         model TEXT NOT NULL,
         reasoning_effort TEXT NOT NULL CHECK (reasoning_effort IN ('none', 'low', 'medium', 'high', 'xhigh', 'max')),
         vision_quality TEXT NOT NULL DEFAULT 'balanced' CHECK (vision_quality IN ('compact', 'balanced', 'high')),
+        vision_image_format TEXT NOT NULL DEFAULT 'jpeg' CHECK (vision_image_format IN ('jpeg', 'webp')),
         updated_at INTEGER NOT NULL
       )`,
     ];
@@ -172,6 +173,9 @@ export async function ensureStorageSchema(db: LocalDatabase = getStorage().db) {
     }
     if (!providerColumns.results.some((column) => column.name === "vision_quality")) {
       await db.prepare("ALTER TABLE ai_provider_settings ADD COLUMN vision_quality TEXT NOT NULL DEFAULT 'balanced' CHECK (vision_quality IN ('compact', 'balanced', 'high'))").run();
+    }
+    if (!providerColumns.results.some((column) => column.name === "vision_image_format")) {
+      await db.prepare("ALTER TABLE ai_provider_settings ADD COLUMN vision_image_format TEXT NOT NULL DEFAULT 'jpeg' CHECK (vision_image_format IN ('jpeg', 'webp'))").run();
     }
     // Upgrade existing local databases without resetting queued work.
     const columns = await db.prepare("PRAGMA table_info(translation_queue)").all<{ name: string }>();

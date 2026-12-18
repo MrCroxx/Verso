@@ -214,7 +214,7 @@ export function validServerImageRequest(body: TranslationRequest) {
     ));
 }
 
-async function resolveTranslationImages(body: TranslationRequest, visionQuality: VisionQuality = "balanced", imageFormat: VisionImageFormat = "webp"): Promise<TranslationImage[]> {
+async function resolveTranslationImages(body: TranslationRequest, visionQuality: VisionQuality = "balanced", imageFormat: VisionImageFormat = "jpeg"): Promise<TranslationImage[]> {
   if (validImages(body.images, body.page, body.totalPages)) return body.images;
   if (!validServerImageRequest(body)) throw new Error("Missing target language, page metadata, or page images.");
 
@@ -232,7 +232,7 @@ async function resolveTranslationImages(body: TranslationRequest, visionQuality:
 
 type TranslationInput = { images: TranslationImage[]; context: string[]; layout: SourcePageLayout | null; textPage: TextPage | null };
 
-async function prepareTranslationInput(body: TranslationRequest, fullVision: boolean, visionQuality: VisionQuality = "balanced", imageFormat: VisionImageFormat = "webp"): Promise<TranslationInput> {
+async function prepareTranslationInput(body: TranslationRequest, fullVision: boolean, visionQuality: VisionQuality = "balanced", imageFormat: VisionImageFormat = "jpeg"): Promise<TranslationInput> {
   if (fullVision || validImages(body.images, body.page, body.totalPages) || !validServerImageRequest(body)) {
     return { images: await resolveTranslationImages(body, visionQuality, imageFormat), context: [], layout: null, textPage: null };
   }
@@ -297,15 +297,16 @@ function isUnsupportedWebpError(error: unknown): error is TranslationProviderErr
   return /webp|image[_\s-]?url|input_image|image format|unsupported image|invalid image|mime/i.test(error.message);
 }
 
-export async function generateTranslation(body: TranslationRequest, onProgress?: (progress: TranslationProgress) => void, signal?: AbortSignal, fullVision = false, imageFormat: VisionImageFormat = "webp"): Promise<ReturnType<typeof normalizeTranslationResponse> & { usage?: TranslationUsage }> {
+export async function generateTranslation(body: TranslationRequest, onProgress?: (progress: TranslationProgress) => void, signal?: AbortSignal, fullVision = false): Promise<ReturnType<typeof normalizeTranslationResponse> & { usage?: TranslationUsage }> {
+  const config = await traceStep("settings.load", () => getAiProviderSettings());
+  if (!isConfigured(config)) {
+    throw new TranslationProviderError("AI provider is not configured on the server.", 503);
+  }
+  const preferredFormat = config.visionImageFormat;
   const attempt = async (format: VisionImageFormat) => {
     signal?.throwIfAborted();
     const statistics = createTranslationStatistics();
     onProgress?.({ phase: "preparing" });
-    const config = await traceStep("settings.load", () => getAiProviderSettings());
-    if (!isConfigured(config)) {
-      throw new TranslationProviderError("AI provider is not configured on the server.", 503);
-    }
     const endpoint = aiProviderEndpoint(config);
     const headers = { Authorization: `Bearer ${config.apiKey}`, "Content-Type": "application/json" };
     traceAttributes({ model: config.model, reasoningEffort: config.reasoningEffort, visionQuality: config.visionQuality, protocol: config.provider, imageFormat: format });
@@ -459,7 +460,7 @@ export async function generateTranslation(body: TranslationRequest, onProgress?:
       normalize("error");
       if (!textPage || fullVision) throw error;
       traceAttributes({ textValidationFailed: true });
-      const fallback = await generateTranslation(body, onProgress, signal, true, format);
+      const fallback = await generateTranslation(body, onProgress, signal, true);
       return { ...fallback, usage: addTranslationUsage(usage, fallback.usage) };
     }
     normalize();
@@ -484,9 +485,9 @@ export async function generateTranslation(body: TranslationRequest, onProgress?:
     return { ...translation, usage };
   };
   try {
-    return await attempt(imageFormat);
+    return await attempt(preferredFormat);
   } catch (error) {
-    if (imageFormat === "webp" && !body.images && isUnsupportedWebpError(error)) {
+    if (preferredFormat === "webp" && !body.images && isUnsupportedWebpError(error)) {
       traceAttributes({ webpFallback: true });
       return attempt("jpeg");
     }

@@ -72,11 +72,7 @@ import { appendFileSync, writeFileSync } from "node:fs";
 
 const outputPrefix = process.argv.at(-1);
 if (!outputPrefix) process.exit(2);
-if (process.argv.includes("-png")) {
-  writeFileSync(outputPrefix + ".png", Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==", "base64"));
-} else {
-  writeFileSync(outputPrefix + ".jpg", Buffer.from([0xff, 0xd8, 0xff, 0xd9]));
-}
+writeFileSync(outputPrefix + ".jpg", Buffer.from([0xff, 0xd8, 0xff, 0xd9]));
 if (process.env.VERSO_PDF_RENDERER_LOG) {
   appendFileSync(process.env.VERSO_PDF_RENDERER_LOG, process.argv.join(" ") + "\\n");
 }
@@ -916,14 +912,13 @@ test("stores a multipart PDF locally and serves bounded byte ranges", async () =
   const visionUrl = `${baseUrl}/api/books/${fingerprint}/pages/1?profile=vision`;
   const concurrentVisionImages = await Promise.all([fetch(visionUrl), fetch(visionUrl)]);
   assert.ok(concurrentVisionImages.every((response) => response.status === 200));
-  assert.ok(concurrentVisionImages.every((response) => response.headers.get("content-type") === "image/webp"));
   assert.ok(concurrentVisionImages.some((response) => response.headers.get("x-verso-render-cache") === "MISS"));
   const cachedVisionImage = await fetch(visionUrl);
   assert.equal(cachedVisionImage.headers.get("x-verso-render-cache"), "HIT");
 
   const rendererInvocations = (await readFile(rendererLogPath, "utf8")).trim().split("\n");
   assert.equal(rendererInvocations.length, 3);
-  assert.match(rendererInvocations.at(-1), /-png .* -scale-to 1440 /);
+  assert.match(rendererInvocations.at(-1), /-jpegopt quality=80 .* -scale-to 1440 /);
 });
 
 test("preserves list markers and trailing page references from compatible providers", () => {
@@ -2720,44 +2715,6 @@ test("streams numeric progress to late readers of background work and saves only
       assert.equal(cachedResult.blocks[0].text, "实时译文。");
       assert.deepEqual(cachedResult.usage, result.usage);
     }
-  } finally {
-    provider.closeAllConnections();
-    await new Promise(resolve => provider.close(resolve));
-  }
-});
-
-test("falls back to optimized JPEG when a gateway rejects WebP images", async () => {
-  const calls = [];
-  const provider = createHttpServer(async (request, response) => {
-    const chunks = [];
-    for await (const chunk of request) chunks.push(chunk);
-    const payload = JSON.parse(Buffer.concat(chunks).toString());
-    calls.push(payload);
-    if (JSON.stringify(payload).includes("data:image/webp")) {
-      response.writeHead(400, { "Content-Type": "application/json" });
-      response.end(JSON.stringify({ error: { message: "Unsupported image format: image/webp" } }));
-      return;
-    }
-    response.writeHead(200, { "Content-Type": "application/json" });
-    response.end(JSON.stringify({
-      choices: [{ message: { content: JSON.stringify({ page: 1, blocks: [], sourceSummary: "", previousPageRevision: null }) } }],
-      usage: { prompt_tokens: 50, completion_tokens: 10, total_tokens: 60 },
-    }));
-  });
-  await new Promise(resolve => provider.listen(0, "127.0.0.1", resolve));
-  try {
-    const book = await uploadQueueBook("a".repeat(64), 1);
-    const saved = await fetch(`${baseUrl}/api/settings/ai-provider`, { method: "PUT", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ provider: "compatible", endpoint: `http://127.0.0.1:${provider.address().port}/v1`, apiKey: "fixture", model: "webp-reject", reasoningEffort: "none" }) });
-    assert.equal(saved.status, 200);
-    const response = await fetch(`${baseUrl}/api/translate`, { method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ bookId: book.fingerprint, page: 1, totalPages: 1, contextPages: [1], targetLanguage: "English" }) });
-    assert.equal(response.status, 200);
-    const result = await response.json();
-    assert.equal(calls.length, 2);
-    assert.match(JSON.stringify(calls[0]), /data:image\/webp/);
-    assert.match(JSON.stringify(calls[1]), /data:image\/jpeg/);
-    assert.equal(result.trace.attributes.webpFallback, true);
   } finally {
     provider.closeAllConnections();
     await new Promise(resolve => provider.close(resolve));

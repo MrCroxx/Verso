@@ -325,22 +325,25 @@ repeatedly stalled or timed out on the upstream gateway, whereas requests below
 three-image request to roughly ~3,800 image tokens while keeping body and table
 text legible.
 
-Vision images are rendered to lossless PNG via `pdftocairo` and re-encoded to
-WebP with `sharp` (listed as a direct dependency and externalized in Next.js
+Vision images default to JPEG (`quality=80` at 1,440px balanced), preserving
+compatibility with gateways that only accept JPEG or PNG. An opt-in **Vision
+image format** setting (`vision_image_format`, default `jpeg`) switches vision
+and boundary-crop rendering to lossless PNG via `pdftocairo` re-encoded to WebP
+with `sharp` (listed as a direct dependency and externalized in Next.js
 standalone output). Lossless WebP eliminates JPEG ringing around glyphs and is
 smaller than JPEG q80 on both digital pages (~79 KB vs 227 KB at 1,440px) and
 scanned pages (~238 KB vs 268 KB at 1,280px); photo-heavy pages whose lossless
 WebP exceeds 400 KB are re-encoded as lossy WebP quality 85. If a gateway
 rejects WebP with an image-format 4xx error, translation automatically retries
-once with optimized JPEG (`quality=85,optimize=y,progressive=y`). Display and
-thumbnail reader images remain JPEG. Rendered image cache paths move from `v1`
-to `v3` (`.webp`, with `.jpg` stored under a `jpeg` profile suffix for
-fallback); previously cached translations are unaffected. A **Vision image
-quality** selector in the AI provider settings persists `vision_quality`
-(`compact` 1,280px, `balanced` 1,440px default, or `high` 2,200px). Each tier
-uses its own render profile directory so switching tiers never reuses a
-stale-resolution cache; `vision` ETags and request traces record the active
-profile and tier.
+once with the JPEG profile. The browser fallback encodes JPEG at 1,440px / 0.80,
+and display/thumbnail reader images remain JPEG. Rendered image cache paths move
+from `v1` to `v3` (`.jpg` by default; `.webp` under the same profile directory
+when WebP is enabled); previously cached translations are unaffected. A
+**Vision image quality** selector in the AI provider settings persists
+`vision_quality` (`compact` 1,280px, `balanced` 1,440px default, or `high`
+2,200px). Each tier uses its own render profile directory so switching tiers or
+formats never reuses a stale-resolution cache; `vision` ETags and request traces
+record the active profile, tier, and image format.
 
 A live A/B check against DeepSeek (`group/dp`, medium reasoning) on four pages
 (TOC scan, 25x5 numeric table, display fractions, dense prose) showed 1440px

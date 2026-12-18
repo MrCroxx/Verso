@@ -5,13 +5,13 @@ import path from "node:path";
 import sharp from "sharp";
 import type { StoredBook } from "../db/books.ts";
 import { resolveBookPath, resolveRenderPath } from "../db/books.ts";
-import type { VisionQuality } from "./ai-provider-settings.ts";
+import type { VisionImageFormat, VisionQuality } from "./ai-provider-settings.ts";
 import { createConcurrencyLimiter } from "./concurrency-limiter.ts";
 
 export const PAGE_RENDER_VERSION = "v3";
 
 export type PageRenderProfile = "display" | "thumbnail" | "vision";
-export type VisionImageFormat = "webp" | "jpeg";
+export type { VisionImageFormat };
 
 type BoundaryProfile = "contexttop" | "contextbottom";
 type RenderProfile = PageRenderProfile | BoundaryProfile
@@ -40,9 +40,8 @@ const PROFILE_OPTIONS: Record<RenderProfile, { maxDimension: number; quality: nu
 };
 
 // Photo-heavy pages can grow large under lossless compression; cap them with
-// high-quality lossy WebP. Gateways rejecting WebP fall back to optimized JPEG.
+// high-quality lossy WebP. Gateways rejecting WebP fall back to the JPEG profile.
 const LOSSLESS_WEBP_LIMIT_BYTES = 400 * 1024;
-const JPEG_FALLBACK_OPTIONS = "quality=85,optimize=y,progressive=y";
 
 function visionProfile(quality: VisionQuality): RenderProfile {
   return quality === "high" ? "visionhigh" : quality === "compact" ? "visioncompact" : "visionbalanced";
@@ -117,7 +116,7 @@ function runRenderer(inputPath: string, outputPrefix: string, page: number, prof
       "-W", String(Math.ceil(dimensions.width * scale)), "-H", String(halfHeight)] : [];
   const formatArguments = pngIntermediate
     ? ["-png"]
-    : ["-jpeg", "-jpegopt", isVisionRenderProfile(profile) ? JPEG_FALLBACK_OPTIONS : `quality=${options.quality}`];
+    : ["-jpeg", "-jpegopt", `quality=${options.quality}`];
   const arguments_ = [
     ...formatArguments,
     "-f",
@@ -175,7 +174,7 @@ function runRenderer(inputPath: string, outputPrefix: string, page: number, prof
   });
 }
 
-async function encodeWebp(pngPath: string) {
+export async function encodeVisionWebp(pngPath: string) {
   let bytes = await sharp(/* turbopackIgnore: true */ pngPath).webp({ lossless: true, effort: 4 }).toBuffer();
   if (bytes.byteLength > LOSSLESS_WEBP_LIMIT_BYTES) {
     bytes = await sharp(/* turbopackIgnore: true */ pngPath).webp({ quality: 85, smartSubsample: true }).toBuffer();
@@ -201,7 +200,7 @@ async function renderAndCachePage(book: StoredBook, page: number, profile: Rende
     await runRenderer(resolveBookPath(book.objectKey), temporaryPrefix, page, profile, target.extension === "webp", dimensions);
     let bytes: Buffer;
     if (target.extension === "webp") {
-      bytes = await encodeWebp(intermediatePath);
+      bytes = await encodeVisionWebp(intermediatePath);
       await writeFile(temporaryPath, bytes, { mode: 0o600 });
     } else {
       await chmod(temporaryPath, 0o600);
@@ -223,7 +222,7 @@ async function renderAndCachePage(book: StoredBook, page: number, profile: Rende
   }
 }
 
-async function getPage(book: StoredBook, page: number, profile: RenderProfile, imageFormat: VisionImageFormat = "webp", dimensions?: PageDimensions) {
+async function getPage(book: StoredBook, page: number, profile: RenderProfile, imageFormat: VisionImageFormat = "jpeg", dimensions?: PageDimensions) {
   if (!Number.isSafeInteger(page) || page < 1 || page > book.pageCount) {
     throw new RangeError("Invalid PDF page number.");
   }
@@ -241,10 +240,10 @@ async function getPage(book: StoredBook, page: number, profile: RenderProfile, i
   return job;
 }
 
-export function getRenderedPage(book: StoredBook, page: number, profile: PageRenderProfile, visionQuality: VisionQuality = "balanced", imageFormat: VisionImageFormat = "webp") {
+export function getRenderedPage(book: StoredBook, page: number, profile: PageRenderProfile, visionQuality: VisionQuality = "balanced", imageFormat: VisionImageFormat = "jpeg") {
   return getPage(book, page, profile === "vision" ? visionProfile(visionQuality) : profile, imageFormat);
 }
 
-export function getRenderedBoundaryPage(book: StoredBook, page: number, side: "top" | "bottom", dimensions: PageDimensions, visionQuality: VisionQuality = "balanced", imageFormat: VisionImageFormat = "webp") {
+export function getRenderedBoundaryPage(book: StoredBook, page: number, side: "top" | "bottom", dimensions: PageDimensions, visionQuality: VisionQuality = "balanced", imageFormat: VisionImageFormat = "jpeg") {
   return getPage(book, page, `context${side}${visionQuality}`, imageFormat, dimensions);
 }

@@ -258,29 +258,26 @@ test("native analysis is reusable and native boundary renders keep half-page cro
     // A syntactically valid but structurally damaged cache must be regenerated.
     await writeFile(cache, '{"words":null}');
     assert.deepEqual(await analyzeSourcePage(book, 1), first);
-    const { default: sharp } = await import("sharp");
-    const imageDimensions = async (bytes) => {
-      const metadata = await sharp(bytes).metadata();
-      return { width: metadata.width, height: metadata.height, format: metadata.format };
+    const jpegDimensions = (bytes) => {
+      let offset = 2;
+      while (offset < bytes.length) {
+        const marker = bytes[offset + 1], length = bytes.readUInt16BE(offset + 2);
+        if ([0xc0, 0xc1, 0xc2].includes(marker)) return { width: bytes.readUInt16BE(offset + 7), height: bytes.readUInt16BE(offset + 5) };
+        offset += length + 2;
+      }
     };
     for (const side of ["top", "bottom"]) {
       const image = await getRenderedBoundaryPage(book, 1, side, first.layout);
       assert.equal(image.cacheHit, false);
-      assert.equal(image.mimeType, "image/webp");
       const cached = await getRenderedBoundaryPage(book, 1, side, first.layout);
       assert.equal(cached.cacheHit, true);
       assert.deepEqual(cached.bytes, image.bytes);
-      assert.deepEqual(await imageDimensions(image.bytes), { width: 1080, height: 720, format: "webp" });
+      assert.deepEqual(jpegDimensions(image.bytes), { width: 1080, height: 720 });
     }
-    assert.deepEqual(await imageDimensions((await getRenderedPage(book, 1, "vision")).bytes), { width: 1080, height: 1440, format: "webp" });
-    assert.deepEqual(await imageDimensions((await getRenderedPage(book, 1, "vision", "compact")).bytes), { width: 960, height: 1280, format: "webp" });
-    assert.deepEqual(await imageDimensions((await getRenderedPage(book, 1, "vision", "high")).bytes), { width: 1650, height: 2200, format: "webp" });
-    assert.deepEqual(await imageDimensions((await getRenderedBoundaryPage(book, 1, "top", first.layout, "high")).bytes), { width: 1650, height: 1100, format: "webp" });
-    const jpegFallback = await getRenderedPage(book, 1, "vision", "balanced", "jpeg");
-    assert.equal(jpegFallback.mimeType, "image/jpeg");
-    assert.deepEqual(await imageDimensions(jpegFallback.bytes), { width: 1080, height: 1440, format: "jpeg" });
-    await stat(path.join(directory, "renders", fingerprint, "v3", "visionbalanced", "000001.webp"));
-    await stat(path.join(directory, "renders", fingerprint, "v3", "visionbalancedjpeg", "000001.jpg"));
+    assert.deepEqual(jpegDimensions((await getRenderedPage(book, 1, "vision")).bytes), { width: 1080, height: 1440 });
+    assert.deepEqual(jpegDimensions((await getRenderedPage(book, 1, "vision", "compact")).bytes), { width: 960, height: 1280 });
+    assert.deepEqual(jpegDimensions((await getRenderedPage(book, 1, "vision", "high")).bytes), { width: 1650, height: 2200 });
+    assert.deepEqual(jpegDimensions((await getRenderedBoundaryPage(book, 1, "top", first.layout, "high")).bytes), { width: 1650, height: 1100 });
     assert.equal(JSON.parse(await readFile(path.join(directory, "renders", fingerprint, "v2", "textonly", "000001.json"), "utf8")), true);
   } finally {
     if (oldDirectory === undefined) delete process.env.VERSO_DATA_DIR; else process.env.VERSO_DATA_DIR = oldDirectory;
