@@ -37,7 +37,7 @@ export async function GET(request: NextRequest, context: RouteContext) {
       headers: {
         "Cache-Control": "private, max-age=31536000, immutable",
         "Content-Length": String(rendered.bytes.byteLength),
-        "Content-Type": "image/jpeg",
+        "Content-Type": rendered.mimeType,
         ETag: rendered.etag,
         "X-Verso-Render-Cache": rendered.cacheHit ? "HIT" : "MISS",
       },

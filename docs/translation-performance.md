@@ -234,9 +234,10 @@ two paragraphs and 3,500 characters. A paragraph is never truncated to fit the
 budget. Cached OCR may instead select a full-width half-page image only when
 confidence is at least 95, at least 98% of detected words were retained, simple
 geometry passes, and both boundary paragraphs fit wholly inside that half with
-a margin. Crops retain the original 2,200-pixel full-page scale and JPEG quality.
-Cold or uncertain scans retain full adjacent images; crop failure also retains
-the full image. No extra neighboring OCR jobs are started for this optimization.
+a margin. Crops retain the 1,440-pixel full-page scale and JPEG quality 80 used by
+the vision profile. Cold or uncertain scans retain full adjacent images; crop
+failure also retains the full image. No extra neighboring OCR jobs are started
+for this optimization.
 
 An unfinished cached previous translation preserves the full previous image
 and uses the visual route, since the model may need to revise that entire page.
@@ -251,7 +252,7 @@ path. All extraction, graphics checks, and rendering have bounded concurrency.
 source coverage, sentence highlights, rejected IDs, geometry and content gates,
 complete boundary context, and serialized output size. Native Poppler fixtures
 verify ordinary text, vector diagrams, columns, formulas, hidden text, local
-analysis reuse/corruption recovery, and actual 1,650-by-1,100 boundary JPEGs.
+analysis reuse/corruption recovery, and actual 1,080-by-720 boundary JPEGs.
 Native-tool tests skip when Poppler is unavailable.
 
 The HTTP integration suite exercises both provider protocols, exact schemas,
@@ -312,6 +313,52 @@ Final validation: `npm run lint` passed without warnings. `npm test` completed
 the production build and 134 tests: 130 passed, zero failed, and four existing
 GUI tests skipped in the headless environment. Native Poppler tests ran and
 passed. The running Docker deployment was not replaced by this development run.
+
+## Vision image payload budget (December 17, 2026)
+
+Vision and boundary-crop rendering now uses 1,440px longest edge instead of
+2,200px by default, and the browser fallback mirrors the active vision quality
+tier's longest edge and JPEG quality. Complex
+pages (CJK, formulas, tables, or uncertain boundaries) can send up to three full
+context images; at 2,200px those requests reached ~8,900 image tokens and
+repeatedly stalled or timed out on the upstream gateway, whereas requests below
+5,000 image tokens succeeded reliably. Reducing pixel count by ~57% brings a
+three-image request to roughly ~3,800 image tokens while keeping body and table
+text legible.
+
+Vision images default to JPEG (`quality=80` at 1,440px balanced), preserving
+compatibility with gateways that only accept JPEG or PNG. An opt-in **Vision
+image format** setting (`vision_image_format`, default `jpeg`) switches vision
+and boundary-crop rendering to lossless PNG via `pdftocairo` re-encoded to WebP
+with `sharp` (listed as a direct dependency and externalized in Next.js
+standalone output). Lossless WebP eliminates JPEG ringing around glyphs and is
+smaller than JPEG q80 on both digital pages (~79 KB vs 227 KB at 1,440px) and
+scanned pages (~238 KB vs 268 KB at 1,280px); photo-heavy pages whose lossless
+WebP exceeds 400 KB are re-encoded as lossy WebP quality 85. If a gateway
+rejects WebP with an image-format 4xx error, translation automatically retries
+once with the JPEG profile. The browser fallback encodes JPEG matching the
+selected vision quality tier, and display/thumbnail reader images remain under
+`v1` JPEG caches without invalidation. Vision and boundary renders stay under
+`v1` in dedicated per-tier and per-format profile directories (`.jpg` under
+`*jpeg` by default; `.webp` when WebP is enabled); previously cached
+translations and display/thumbnail renders are unaffected. A
+**Vision image quality** selector in the AI provider settings persists
+`vision_quality` (`compact` 1,280px, `balanced` 1,440px default, or `high`
+2,200px). Each tier uses its own render profile directory so switching tiers or
+formats never reuses a stale-resolution cache; `vision` ETags and request traces
+record the active profile, tier, and image format.
+
+A live A/B check against DeepSeek (`group/dp`, medium reasoning) on four pages
+(TOC scan, 25x5 numeric table, display fractions, dense prose) showed 1440px
+reduced bytes by 45–57% with no meaningful OCR loss: table CER was 0.48% (all 25
+rows preserved), prose CER was 0%, and the fraction page produced valid
+structural LaTeX (`\frac{4 + 5}{2}`). All four balanced requests completed,
+whereas three of the four 2200px requests failed to return response headers
+within 300 seconds on the same gateway. A follow-up three-page WebP test on the
+same gateway (`group/dp`, compact 1,280px) succeeded without triggering JPEG
+fallback (4,569 input tokens across three pages, HTTP 200 in 221s). Output
+generation remained the dominant latency (22k–31k output tokens including
+reasoning per page).
 
 ## Source presentation corrections
 

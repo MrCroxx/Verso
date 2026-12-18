@@ -229,14 +229,14 @@ test("real Poppler pages admit ordinary prose and retain vision for diagrams, co
   } finally { await rm(directory, { recursive: true, force: true }); }
 });
 
-test("native analysis is reusable and native boundary renders keep full-resolution half-page crops", { skip: !poppler }, async () => {
+test("native analysis is reusable and native boundary renders keep half-page crops at the vision scale", { skip: !poppler }, async () => {
   const directory = await mkdtemp(path.join(tmpdir(), "verso-analysis-"));
   const oldDirectory = process.env.VERSO_DATA_DIR;
   process.env.VERSO_DATA_DIR = directory;
   try {
     const { mkdir, readFile, stat } = await import("node:fs/promises");
     const { analyzeSourcePage } = await import("../lib/server-source-analysis.ts");
-    const { getRenderedBoundaryPage } = await import("../lib/server-page-renderer.ts");
+    const { getRenderedPage, getRenderedBoundaryPage } = await import("../lib/server-page-renderer.ts");
     const fingerprint = "c4".repeat(32);
     const book = { fingerprint, objectKey: `books/${fingerprint}.pdf`, pageCount: 1 };
     await mkdir(path.join(directory, "books"));
@@ -258,22 +258,26 @@ test("native analysis is reusable and native boundary renders keep full-resoluti
     // A syntactically valid but structurally damaged cache must be regenerated.
     await writeFile(cache, '{"words":null}');
     assert.deepEqual(await analyzeSourcePage(book, 1), first);
+    const jpegDimensions = (bytes) => {
+      let offset = 2;
+      while (offset < bytes.length) {
+        const marker = bytes[offset + 1], length = bytes.readUInt16BE(offset + 2);
+        if ([0xc0, 0xc1, 0xc2].includes(marker)) return { width: bytes.readUInt16BE(offset + 7), height: bytes.readUInt16BE(offset + 5) };
+        offset += length + 2;
+      }
+    };
     for (const side of ["top", "bottom"]) {
       const image = await getRenderedBoundaryPage(book, 1, side, first.layout);
       assert.equal(image.cacheHit, false);
       const cached = await getRenderedBoundaryPage(book, 1, side, first.layout);
       assert.equal(cached.cacheHit, true);
       assert.deepEqual(cached.bytes, image.bytes);
-      let offset = 2, dimensions;
-      while (offset < image.bytes.length) {
-        const marker = image.bytes[offset + 1], length = image.bytes.readUInt16BE(offset + 2);
-        if ([0xc0, 0xc1, 0xc2].includes(marker)) {
-          dimensions = { width: image.bytes.readUInt16BE(offset + 7), height: image.bytes.readUInt16BE(offset + 5) }; break;
-        }
-        offset += length + 2;
-      }
-      assert.deepEqual(dimensions, { width: 1650, height: 1100 });
+      assert.deepEqual(jpegDimensions(image.bytes), { width: 1080, height: 720 });
     }
+    assert.deepEqual(jpegDimensions((await getRenderedPage(book, 1, "vision")).bytes), { width: 1080, height: 1440 });
+    assert.deepEqual(jpegDimensions((await getRenderedPage(book, 1, "vision", "compact")).bytes), { width: 960, height: 1280 });
+    assert.deepEqual(jpegDimensions((await getRenderedPage(book, 1, "vision", "high")).bytes), { width: 1650, height: 2200 });
+    assert.deepEqual(jpegDimensions((await getRenderedBoundaryPage(book, 1, "top", first.layout, "high")).bytes), { width: 1650, height: 1100 });
     assert.equal(JSON.parse(await readFile(path.join(directory, "renders", fingerprint, "v2", "textonly", "000001.json"), "utf8")), true);
   } finally {
     if (oldDirectory === undefined) delete process.env.VERSO_DATA_DIR; else process.env.VERSO_DATA_DIR = oldDirectory;

@@ -161,6 +161,8 @@ export async function ensureStorageSchema(db: LocalDatabase = getStorage().db) {
         api_key TEXT NOT NULL,
         model TEXT NOT NULL,
         reasoning_effort TEXT NOT NULL CHECK (reasoning_effort IN ('none', 'low', 'medium', 'high', 'xhigh', 'max')),
+        vision_quality TEXT NOT NULL DEFAULT 'balanced' CHECK (vision_quality IN ('compact', 'balanced', 'high')),
+        vision_image_format TEXT NOT NULL DEFAULT 'jpeg' CHECK (vision_image_format IN ('jpeg', 'webp')),
         updated_at INTEGER NOT NULL
       )`,
     ];
@@ -168,6 +170,12 @@ export async function ensureStorageSchema(db: LocalDatabase = getStorage().db) {
     const providerColumns = await db.prepare("PRAGMA table_info(ai_provider_settings)").all<{ name: string }>();
     if (!providerColumns.results.some((column) => column.name === "pricing")) {
       await db.prepare("ALTER TABLE ai_provider_settings ADD COLUMN pricing TEXT").run();
+    }
+    if (!providerColumns.results.some((column) => column.name === "vision_quality")) {
+      await db.prepare("ALTER TABLE ai_provider_settings ADD COLUMN vision_quality TEXT NOT NULL DEFAULT 'balanced' CHECK (vision_quality IN ('compact', 'balanced', 'high'))").run();
+    }
+    if (!providerColumns.results.some((column) => column.name === "vision_image_format")) {
+      await db.prepare("ALTER TABLE ai_provider_settings ADD COLUMN vision_image_format TEXT NOT NULL DEFAULT 'jpeg' CHECK (vision_image_format IN ('jpeg', 'webp'))").run();
     }
     // Upgrade existing local databases without resetting queued work.
     const columns = await db.prepare("PRAGMA table_info(translation_queue)").all<{ name: string }>();
@@ -259,6 +267,7 @@ export function resolveRenderPath(
   version: string,
   profile: string,
   page: number,
+  extension: "jpg" | "webp" = "jpg",
 ) {
   if (!/^(?:[a-f0-9]{64}|fnv1a-[a-f0-9]{16})$/.test(fingerprint)) {
     throw new Error("Invalid render fingerprint.");
@@ -266,6 +275,7 @@ export function resolveRenderPath(
   if (!/^v\d+$/.test(version) || !/^[a-z]+$/.test(profile)) {
     throw new Error("Invalid render profile.");
   }
+  if (extension !== "jpg" && extension !== "webp") throw new Error("Invalid render extension.");
   if (!Number.isSafeInteger(page) || page < 1) throw new Error("Invalid render page.");
-  return `${rendersDirectory}/${fingerprint}/${version}/${profile}/${String(page).padStart(6, "0")}.jpg`;
+  return `${rendersDirectory}/${fingerprint}/${version}/${profile}/${String(page).padStart(6, "0")}.${extension}`;
 }

@@ -6,6 +6,7 @@ const nextConfig: NextConfig = {
   // keeps the current single-label hostname explicit.
   allowedDevOrigins: ["homelab", "**.*"],
   output: "standalone",
+  serverExternalPackages: ["sharp"],
   outputFileTracingExcludes: {
     "/*": [".data/**/*"],
   },
