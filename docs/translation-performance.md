@@ -317,7 +317,8 @@ passed. The running Docker deployment was not replaced by this development run.
 ## Vision image payload budget (December 17, 2026)
 
 Vision and boundary-crop rendering now uses 1,440px longest edge instead of
-2,200px, and the browser fallback uses the same 1,440px canvas width. Complex
+2,200px by default, and the browser fallback mirrors the active vision quality
+tier's longest edge and JPEG quality. Complex
 pages (CJK, formulas, tables, or uncertain boundaries) can send up to three full
 context images; at 2,200px those requests reached ~8,900 image tokens and
 repeatedly stalled or timed out on the upstream gateway, whereas requests below
@@ -335,10 +336,12 @@ smaller than JPEG q80 on both digital pages (~79 KB vs 227 KB at 1,440px) and
 scanned pages (~238 KB vs 268 KB at 1,280px); photo-heavy pages whose lossless
 WebP exceeds 400 KB are re-encoded as lossy WebP quality 85. If a gateway
 rejects WebP with an image-format 4xx error, translation automatically retries
-once with the JPEG profile. The browser fallback encodes JPEG at 1,440px / 0.80,
-and display/thumbnail reader images remain JPEG. Rendered image cache paths move
-from `v1` to `v3` (`.jpg` by default; `.webp` under the same profile directory
-when WebP is enabled); previously cached translations are unaffected. A
+once with the JPEG profile. The browser fallback encodes JPEG matching the
+selected vision quality tier, and display/thumbnail reader images remain under
+`v1` JPEG caches without invalidation. Vision and boundary renders stay under
+`v1` in dedicated per-tier and per-format profile directories (`.jpg` under
+`*jpeg` by default; `.webp` when WebP is enabled); previously cached
+translations and display/thumbnail renders are unaffected. A
 **Vision image quality** selector in the AI provider settings persists
 `vision_quality` (`compact` 1,280px, `balanced` 1,440px default, or `high`
 2,200px). Each tier uses its own render profile directory so switching tiers or

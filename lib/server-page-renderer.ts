@@ -5,10 +5,10 @@ import path from "node:path";
 import sharp from "sharp";
 import type { StoredBook } from "../db/books.ts";
 import { resolveBookPath, resolveRenderPath } from "../db/books.ts";
-import type { VisionImageFormat, VisionQuality } from "./ai-provider-settings.ts";
+import { VISION_QUALITY_PROFILES, type VisionImageFormat, type VisionQuality } from "./ai-provider-settings.ts";
 import { createConcurrencyLimiter } from "./concurrency-limiter.ts";
 
-export const PAGE_RENDER_VERSION = "v3";
+export const PAGE_RENDER_VERSION = "v1";
 
 export type PageRenderProfile = "display" | "thumbnail" | "vision";
 export type { VisionImageFormat };
@@ -25,18 +25,18 @@ type PageDimensions = { width: number; height: number };
 const PROFILE_OPTIONS: Record<RenderProfile, { maxDimension: number; quality: number }> = {
   display: { maxDimension: 1600, quality: 82 },
   thumbnail: { maxDimension: 480, quality: 76 },
-  vision: { maxDimension: 1440, quality: 80 },
-  visioncompact: { maxDimension: 1280, quality: 78 },
-  visionbalanced: { maxDimension: 1440, quality: 80 },
-  visionhigh: { maxDimension: 2200, quality: 88 },
-  contexttop: { maxDimension: 1440, quality: 80 },
-  contextbottom: { maxDimension: 1440, quality: 80 },
-  contexttopcompact: { maxDimension: 1280, quality: 78 },
-  contexttopbalanced: { maxDimension: 1440, quality: 80 },
-  contexttophigh: { maxDimension: 2200, quality: 88 },
-  contextbottomcompact: { maxDimension: 1280, quality: 78 },
-  contextbottombalanced: { maxDimension: 1440, quality: 80 },
-  contextbottomhigh: { maxDimension: 2200, quality: 88 },
+  vision: { maxDimension: VISION_QUALITY_PROFILES.balanced.maxDimension, quality: VISION_QUALITY_PROFILES.balanced.jpegQuality },
+  visioncompact: { maxDimension: VISION_QUALITY_PROFILES.compact.maxDimension, quality: VISION_QUALITY_PROFILES.compact.jpegQuality },
+  visionbalanced: { maxDimension: VISION_QUALITY_PROFILES.balanced.maxDimension, quality: VISION_QUALITY_PROFILES.balanced.jpegQuality },
+  visionhigh: { maxDimension: VISION_QUALITY_PROFILES.high.maxDimension, quality: VISION_QUALITY_PROFILES.high.jpegQuality },
+  contexttop: { maxDimension: VISION_QUALITY_PROFILES.balanced.maxDimension, quality: VISION_QUALITY_PROFILES.balanced.jpegQuality },
+  contextbottom: { maxDimension: VISION_QUALITY_PROFILES.balanced.maxDimension, quality: VISION_QUALITY_PROFILES.balanced.jpegQuality },
+  contexttopcompact: { maxDimension: VISION_QUALITY_PROFILES.compact.maxDimension, quality: VISION_QUALITY_PROFILES.compact.jpegQuality },
+  contexttopbalanced: { maxDimension: VISION_QUALITY_PROFILES.balanced.maxDimension, quality: VISION_QUALITY_PROFILES.balanced.jpegQuality },
+  contexttophigh: { maxDimension: VISION_QUALITY_PROFILES.high.maxDimension, quality: VISION_QUALITY_PROFILES.high.jpegQuality },
+  contextbottomcompact: { maxDimension: VISION_QUALITY_PROFILES.compact.maxDimension, quality: VISION_QUALITY_PROFILES.compact.jpegQuality },
+  contextbottombalanced: { maxDimension: VISION_QUALITY_PROFILES.balanced.maxDimension, quality: VISION_QUALITY_PROFILES.balanced.jpegQuality },
+  contextbottomhigh: { maxDimension: VISION_QUALITY_PROFILES.high.maxDimension, quality: VISION_QUALITY_PROFILES.high.jpegQuality },
 };
 
 // Photo-heavy pages can grow large under lossless compression; cap them with

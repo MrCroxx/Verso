@@ -85,12 +85,16 @@ test("keeps JPEG as the default vision format and renders opt-in WebP at matchin
     assert.equal(defaultRender.mimeType, "image/jpeg");
     assert.equal((await sharp(defaultRender.bytes).metadata()).format, "jpeg");
 
+    const display = await getRenderedPage(book, 1, "display");
+    assert.equal(display.mimeType, "image/jpeg");
+    await stat(path.join(directory, "renders", fingerprint, "v1", "display", "000001.jpg"));
+
     const balanced = await getRenderedPage(book, 1, "vision", "balanced", "webp");
     assert.equal(balanced.mimeType, "image/webp");
     const balancedMeta = await sharp(balanced.bytes).metadata();
     assert.deepEqual({ format: balancedMeta.format, width: balancedMeta.width, height: balancedMeta.height },
       { format: "webp", width: 1080, height: 1440 });
-    await stat(path.join(directory, "renders", fingerprint, "v3", "visionbalanced", "000001.webp"));
+    await stat(path.join(directory, "renders", fingerprint, "v1", "visionbalanced", "000001.webp"));
 
     const compact = await getRenderedPage(book, 1, "vision", "compact", "webp");
     assert.deepEqual({ width: (await sharp(compact.bytes).metadata()).width, height: (await sharp(compact.bytes).metadata()).height }, { width: 960, height: 1280 });
@@ -171,7 +175,7 @@ after(async () => {
 
 test("defaults to JPEG, validates format settings, sends WebP on request, and retries as JPEG when rejected", async () => {
   const initial = await (await fetch(`${baseUrl}/api/settings/ai-provider`)).json();
-  assert.equal(initial.visionImageFormat ?? "jpeg", "jpeg");
+  assert.equal(initial.visionImageFormat, "jpeg");
   const invalid = await fetch(`${baseUrl}/api/settings/ai-provider`, {
     method: "PUT", headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ provider: "compatible", endpoint: "http://127.0.0.1:9/v1", model: "m", reasoningEffort: "none", visionImageFormat: "gif" }),
@@ -180,12 +184,13 @@ test("defaults to JPEG, validates format settings, sends WebP on request, and re
 
   const calls = [];
   let rejectWebp = true;
+  let rejectAllImages = false;
   const provider = createHttpServer(async (request, response) => {
     const chunks = [];
     for await (const chunk of request) chunks.push(chunk);
     const payload = JSON.parse(Buffer.concat(chunks).toString());
     calls.push(payload);
-    if (rejectWebp && JSON.stringify(payload).includes("data:image/webp")) {
+    if (rejectAllImages || (rejectWebp && JSON.stringify(payload).includes("data:image/webp"))) {
       response.writeHead(400, { "Content-Type": "application/json" });
       response.end(JSON.stringify({ error: { message: "Unsupported image format: image/webp" } }));
       return;
@@ -228,6 +233,7 @@ test("defaults to JPEG, validates format settings, sends WebP on request, and re
     assert.match(JSON.stringify(calls[0]), /data:image\/webp/);
     assert.match(JSON.stringify(calls[1]), /data:image\/jpeg/);
     assert.equal(fallbackResult.trace.attributes.webpFallback, true);
+    assert.equal(fallbackResult.trace.attributes.providerAttempts, 2);
 
     // OpenAI Responses API sends the WebP data URL directly.
     rejectWebp = false;
@@ -246,6 +252,20 @@ test("defaults to JPEG, validates format settings, sends WebP on request, and re
     const userContent = calls[0].input.find((message) => message.role === "user").content;
     assert.equal(userContent.find((item) => item.type === "input_image").image_url.startsWith("data:image/webp;base64,"), true);
     assert.equal(responsesResult.trace.attributes.webpFallback, undefined);
+    assert.equal(responsesResult.trace.attributes.providerAttempts, 1);
+
+    // Requests that did not send WebP images never trigger WebP fallback even on an image-format 400.
+    rejectAllImages = true;
+    calls.length = 0;
+    const clientImageResponse = await fetch(`${baseUrl}/api/translate`, {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        page: 1, totalPages: 1, targetLanguage: "French",
+        images: [{ page: 1, dataUrl: "data:image/jpeg;base64,/9j/2Q==" }],
+      }),
+    });
+    assert.equal(clientImageResponse.status, 400);
+    assert.equal(calls.length, 1);
   } finally {
     await closeServer(provider);
   }

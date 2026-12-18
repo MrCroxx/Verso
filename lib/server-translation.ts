@@ -298,11 +298,13 @@ function isUnsupportedWebpError(error: unknown): error is TranslationProviderErr
 }
 
 export async function generateTranslation(body: TranslationRequest, onProgress?: (progress: TranslationProgress) => void, signal?: AbortSignal, fullVision = false): Promise<ReturnType<typeof normalizeTranslationResponse> & { usage?: TranslationUsage }> {
+  signal?.throwIfAborted();
   const config = await traceStep("settings.load", () => getAiProviderSettings());
   if (!isConfigured(config)) {
     throw new TranslationProviderError("AI provider is not configured on the server.", 503);
   }
   const preferredFormat = config.visionImageFormat;
+  let sentWebp = false;
   const attempt = async (format: VisionImageFormat) => {
     signal?.throwIfAborted();
     const statistics = createTranslationStatistics();
@@ -313,11 +315,13 @@ export async function generateTranslation(body: TranslationRequest, onProgress?:
     const input = await traceStep("images.prepare", () => prepareTranslationInput(body, fullVision, config.visionQuality, format));
     signal?.throwIfAborted();
     const { images, textPage } = input;
+    sentWebp = images.some((image) => image.dataUrl.startsWith("data:image/webp"));
     const localRects = Boolean(input.layout?.words.length && (input.layout.method === "pdf" || (input.layout.confidence ?? 0) >= 95));
     const outputSchema = textPage ? textTranslationSchema : compactSchema(localRects);
+    const providerAttempts = (Number(currentTrace()?.attributes.providerAttempts) || 0) + 1;
     traceAttributes({ translationMode: textPage ? "text" : "vision", localSentenceRects: localRects,
       contextTextPages: input.context.length, contextCropPages: images.filter((image) => image.region).length,
-      sourceUnits: textPage?.units.flat().length ?? 0, optimizationFallback: fullVision, providerAttempts: fullVision ? 2 : 1 });
+      sourceUnits: textPage?.units.flat().length ?? 0, optimizationFallback: fullVision, providerAttempts });
     const encode = startSpan("request.encode");
     const instruction = textPage ? textPrompt(body, textPage, input.context) : prompt(body, images, outputSchema, localRects, input.context);
     const isResponses = config.provider === "openai" || endpoint.endsWith("/responses");
@@ -487,7 +491,7 @@ export async function generateTranslation(body: TranslationRequest, onProgress?:
   try {
     return await attempt(preferredFormat);
   } catch (error) {
-    if (preferredFormat === "webp" && !body.images && isUnsupportedWebpError(error)) {
+    if (preferredFormat === "webp" && sentWebp && !validImages(body.images, body.page, body.totalPages) && isUnsupportedWebpError(error)) {
       traceAttributes({ webpFallback: true });
       return attempt("jpeg");
     }

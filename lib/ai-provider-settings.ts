@@ -17,8 +17,7 @@ export type AiProviderSettings = {
   pricing?: TranslationPricing;
 };
 
-export type PublicAiProviderSettings = Omit<AiProviderSettings, "apiKey" | "visionImageFormat"> & {
-  visionImageFormat?: VisionImageFormat;
+export type PublicAiProviderSettings = Omit<AiProviderSettings, "apiKey"> & {
   configured: boolean;
   apiKeyConfigured: boolean;
   apiKeyHint: string;
@@ -49,6 +48,12 @@ export const REASONING_EFFORTS = new Set<ReasoningEffort>(["none", "low", "mediu
 export const VISION_QUALITIES = new Set<VisionQuality>(["compact", "balanced", "high"]);
 export const VISION_IMAGE_FORMATS = new Set<VisionImageFormat>(["jpeg", "webp"]);
 
+export const VISION_QUALITY_PROFILES: Record<VisionQuality, { maxDimension: number; jpegQuality: number }> = {
+  compact: { maxDimension: 1280, jpegQuality: 78 },
+  balanced: { maxDimension: 1440, jpegQuality: 80 },
+  high: { maxDimension: 2200, jpegQuality: 88 },
+};
+
 export function publicAiProviderSettings(settings: AiProviderSettings | null): PublicAiProviderSettings {
   const apiKey = settings?.apiKey || "";
   return {
@@ -57,7 +62,7 @@ export function publicAiProviderSettings(settings: AiProviderSettings | null): P
     model: settings?.model || DEFAULT_AI_PROVIDER_SETTINGS.model,
     reasoningEffort: settings?.reasoningEffort || DEFAULT_AI_PROVIDER_SETTINGS.reasoningEffort,
     visionQuality: settings?.visionQuality || DEFAULT_AI_PROVIDER_SETTINGS.visionQuality,
-    ...(settings?.visionImageFormat && { visionImageFormat: settings.visionImageFormat }),
+    visionImageFormat: settings?.visionImageFormat || DEFAULT_AI_PROVIDER_SETTINGS.visionImageFormat,
     updatedAt: settings?.updatedAt || 0,
     configured: Boolean(settings?.endpoint && settings.model && apiKey),
     apiKeyConfigured: Boolean(apiKey),

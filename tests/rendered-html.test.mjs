@@ -342,6 +342,7 @@ test("ignores provider environment variables and reports SQLite settings without
     model: "gpt-5.6-luna",
     reasoningEffort: "medium",
     visionQuality: "balanced",
+    visionImageFormat: "jpeg",
     updatedAt: 0,
     configured: false,
     apiKeyConfigured: false,
@@ -399,6 +400,7 @@ test("stores AI provider settings in SQLite without returning the API key", asyn
   assert.equal(saved.apiKeyConfigured, true);
   assert.equal(saved.apiKeyHint, "••••1234");
   assert.equal(saved.visionQuality, "balanced");
+  assert.equal(saved.visionImageFormat, "jpeg");
   assert.equal("apiKey" in saved, false);
 
   const invalidQuality = await fetch(`${baseUrl}/api/settings/ai-provider`, {

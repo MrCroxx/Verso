@@ -74,6 +74,7 @@ import { TranslationTransfer } from "./translation-transfer";
 import { alignSourceBlocks, type SourcePageLayout } from "../lib/source-alignment";
 import { DisplayEquation, MathText } from "./math-content";
 import { translationCacheKey, translationCacheSuffix } from "../lib/translation-cache";
+import { DEFAULT_AI_PROVIDER_SETTINGS, VISION_QUALITY_PROFILES } from "../lib/ai-provider-settings";
 import { readReadingProgress, writeReadingProgress } from "../lib/reading-progress";
 
 type PdfDocument = import("pdfjs-dist").PDFDocumentProxy;
@@ -1349,8 +1350,8 @@ export default function Home() {
   const pdfRef = useRef<PdfDocument | undefined>(undefined);
   const [pdfReady, setPdfReady] = useState(false);
   const pdfLoadingTaskRef = useRef<PdfLoadingTask | undefined>(undefined);
-  const imageCache = useRef(new Map<number, string>());
-  const renderJobs = useRef(new Map<number, Promise<string>>());
+  const imageCache = useRef(new Map<string, string>());
+  const renderJobs = useRef(new Map<string, Promise<string>>());
   const renderTasks = useRef(new Set<PdfRenderTask>());
   const renderEpoch = useRef(0);
   const translationRuns = useRef(createLatestTaskRegistry<string>());
@@ -2015,8 +2016,9 @@ export default function Home() {
   const renderPdfPageToCanvas = useCallback(async (
     pageNumber: number,
     canvas: HTMLCanvasElement,
-    targetWidth: number,
+    targetDimension: number,
     signal?: AbortSignal,
+    fitLongestEdge = false,
   ) => {
     if (!viewportWorkEnabledRef.current) {
       throw new DOMException("Page rendering is paused while the viewport is moving.", "AbortError");
@@ -2032,7 +2034,8 @@ export default function Home() {
     }
 
     const base = page.getViewport({ scale: 1 });
-    const scale = Math.min(2.5, targetWidth / base.width);
+    const referenceEdge = fitLongestEdge ? Math.max(base.width, base.height) : base.width;
+    const scale = Math.min(fitLongestEdge ? 3 : 2.5, targetDimension / referenceEdge);
     const viewport = page.getViewport({ scale });
     canvas.width = Math.max(1, Math.round(viewport.width));
     canvas.height = Math.max(1, Math.round(viewport.height));
@@ -2072,36 +2075,39 @@ export default function Home() {
   }, [renderPdfPageToCanvas]);
 
   const renderPage = useCallback(async (pageNumber: number) => {
-    const cached = imageCache.current.get(pageNumber);
+    const visionQuality = translationService.visionQuality ?? DEFAULT_AI_PROVIDER_SETTINGS.visionQuality;
+    const profile = VISION_QUALITY_PROFILES[visionQuality];
+    const cacheKey = `${pageNumber}:${visionQuality}`;
+    const cached = imageCache.current.get(cacheKey);
     if (cached) {
-      imageCache.current.delete(pageNumber);
-      imageCache.current.set(pageNumber, cached);
+      imageCache.current.delete(cacheKey);
+      imageCache.current.set(cacheKey, cached);
       return cached;
     }
     if (!viewportWorkEnabledRef.current) {
       throw new DOMException("Page rendering is paused while the viewport is moving.", "AbortError");
     }
-    const existing = renderJobs.current.get(pageNumber);
+    const existing = renderJobs.current.get(cacheKey);
     if (existing) return existing;
 
     const job: Promise<string> = (async () => {
       const canvas = document.createElement("canvas");
-      // Mirror the server vision profile so fallback requests stay within the same image budget.
-      await renderPdfPageToCanvas(pageNumber, canvas, 1440);
-      const image = canvas.toDataURL("image/jpeg", 0.8);
-      imageCache.current.set(pageNumber, image);
+      // Mirror the active server vision quality tier so fallback requests stay within the same image budget.
+      await renderPdfPageToCanvas(pageNumber, canvas, profile.maxDimension, undefined, true);
+      const image = canvas.toDataURL("image/jpeg", profile.jpegQuality / 100);
+      imageCache.current.set(cacheKey, image);
       while (imageCache.current.size > 12) {
-        const oldest = imageCache.current.keys().next().value as number | undefined;
+        const oldest = imageCache.current.keys().next().value as string | undefined;
         if (oldest === undefined) break;
         imageCache.current.delete(oldest);
       }
       return image;
     })().finally(() => {
-      if (renderJobs.current.get(pageNumber) === job) renderJobs.current.delete(pageNumber);
+      if (renderJobs.current.get(cacheKey) === job) renderJobs.current.delete(cacheKey);
     });
-    renderJobs.current.set(pageNumber, job);
+    renderJobs.current.set(cacheKey, job);
     return job;
-  }, [renderPdfPageToCanvas]);
+  }, [renderPdfPageToCanvas, translationService.visionQuality]);
 
   const requestTranslation = useCallback(async (page: number, force = false, cacheOnly = false) => {
     if (translationCacheClearing.current) return;
